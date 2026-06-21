@@ -2,21 +2,31 @@
 
 These rules are mandatory whenever you work on ThetaData integrations.
 
-## Image Generation Rule (CRITICAL)
-
-- For any generated or AI-edited image, infographic, diagram, marketing visual, README visual, documentation visual, or repo asset image, use Nano Banana MCP only (`mcp__nano_banana__generate_image` / `mcp__nano_banana__edit_image`).
-- This is non-negotiable for flow diagrams, architecture diagrams, sequence diagrams, screenshots-as-illustrations, and documentation visuals. Use Nano Banana with reference images/profiles strong enough for readable labels, arrows, branding, and layout.
-- Never use generic image generators, cheaper/lower-quality image models, local SVG/HTML/canvas placeholders, Python drawing scripts, Mermaid screenshots, manually assembled box diagrams, or other fallback image pipelines for generated documentation/product images.
-- For Lumibot, BotSpot, and Lumiwealth visuals, use the canonical Spot mascot reference through Nano Banana (`reference_profile="botspot_spot"` or the approved brand reference images). Spot should usually be doing something relevant to the concept being explained, such as reviewing filings, managing agents, guarding risk, or filing memories. Do not accept off-brand mascot variants or generic static poses when a topic-specific Spot action would make the visual clearer.
-- Every generated image must be visually inspected before it is shown to Rob, committed, or used in the repo/docs/README. Open the actual output image, inspect the text, arrows, mascot, spacing, and overall visual hierarchy, and reject outputs with broken/missing text, awkward arrows, cluttered layouts, inaccurate product claims, off-brand mascot variants, or anything that looks like a placeholder.
-- If an image is not good enough, regenerate or edit it with Nano Banana and inspect again. Iterate until the asset is genuinely usable. Do not hand Rob a low-quality image and expect him to catch the problem.
-- Do not confuse visual asset types. A clickable banner or hero graphic can be a strong marketing asset, but it is not the same thing as a clear CTA button. README/docs pages should usually have one dominant primary CTA; additional CTAs must be visibly secondary and must not look like status badges.
-- When reporting generated visual work, include the generator used and the full absolute paths for the inspected output files.
-- If Nano Banana MCP access is unavailable or broken, stop and report that blocker instead of making replacement images another way.
-
 ## Backtesting Accuracy (Definition)
 
 Backtesting “accuracy” is measured against live broker behavior when possible (replay a live-traded interval and reproduce fills + PnL within tolerances). Vendor parity (e.g., stored DataBento artifacts) is a regression signal, not absolute truth.
+
+## Global Project Status Traceability (MANDATORY)
+
+Root `STATUS.md` is the global operational evidence log for every active
+initiative in this repository. Update it after meaningful implementation,
+test, external-data, CI, release, or blocker events. Each initiative must link
+its governing plan or runbook and keep its evidence in a clearly named section.
+
+BigQuery EMA pullback work under `scripts/bigquery_ema_pullback/`, its tests,
+and its GitHub automation must additionally follow
+`docs/BIGQUERY_EMA_PULLBACK_KICKOFF_PLAN.md` as its implementation source of
+truth.
+
+- Reference stable work-item IDs in commits, PR descriptions, decisions, and
+  handoffs.
+- Update item status, the Decision Log, and the Evidence Log as work proceeds.
+- Do not mark an item complete without its documented acceptance criteria and
+  tests.
+- Record every meaningful local or external-data run, including failed runs and
+  full artifact paths, in root `STATUS.md` under the relevant initiative.
+- Add new scope as a traceable work item instead of silently expanding the plan.
+- Keep detailed project guidance in the plan rather than growing `AGENTS.md`.
 
 ## Customer Broker Bug Reproduction (CRITICAL)
 
