@@ -2,9 +2,9 @@
 
 Implementation and delivery plan for a trustworthy BigQuery-backed 15-minute EMA pullback research harness.
 
-Last Updated: 2026-06-20
+Last Updated: 2026-06-21
 
-Status: Approved for planning; implementation not started
+Status: Implementation in progress; foundational helpers added, integration acceptance open
 
 Audience: Strategy developers, reviewers, CI maintainers, and future AI agents
 
@@ -55,7 +55,7 @@ for example `DATA-001` or `EXEC-002`.
 
 ### DATA-001: Exchange-Calendar Completeness Validation
 
-Status: Planned
+Status: In Progress
 
 Implement validation before feature calculation using the NYSE calendar:
 
@@ -76,9 +76,20 @@ Acceptance criteria:
 - tests cover a holiday, half-day, missing session, missing bar, DST boundary,
   invalid OHLC, null value, and duplicate timestamp.
 
+Acceptance audit notes:
+
+- The validator and focused tests are implemented.
+- Requested leading/trailing sessions are not yet validated because the
+  calendar range is derived from the first and last observed bar rather than
+  `data_start` and `data_end`.
+- A failed validation raises before the artifact directory is created, so the
+  required `data_quality.json` is not preserved for failed runs.
+- `expected_bars_per_session` currently reports the 15-minute interval rather
+  than the expected session bar count.
+
 ### EXEC-001: Strict Signal-To-Fill Timing
 
-Status: Planned
+Status: In Progress
 
 Enforce this contract:
 
@@ -99,9 +110,21 @@ Acceptance criteria:
 - emitted trade events preserve signal time, submission time, and fill time;
 - a deterministic regression test verifies the exact event sequence.
 
+Acceptance audit notes:
+
+- `SignalFillTracker` detects a same-bar fill, but the strategy still submits
+  its market order on the signal bar. Detection does not enforce next-bar-open
+  execution.
+- The helper tests construct valid next-bar events manually; they do not run
+  the integrated strategy and prove its actual event sequence or fill price.
+- `Strategy.backtest()` returns metrics without the strategy instance, so the
+  current post-run lookup through `results.get("strategy")` cannot retrieve the
+  tracker. Signal/fill artifacts therefore remain empty unless the integration
+  path is redesigned.
+
 ### EXEC-002: Partial Take-Profit Lifecycle
 
-Status: Planned
+Status: In Progress
 
 Harden the two-stage exit lifecycle:
 
@@ -120,9 +143,19 @@ Acceptance criteria:
 - chart markers and trade artifacts distinguish TP1, TP2, stop, trend, and
   maximum-hold exits.
 
+Acceptance audit notes:
+
+- Quantity reconciliation helpers and focused tests are implemented.
+- The post-run strategy-instance retrieval issue prevents the integrated
+  position history from being written by the current runner.
+- Final exits are recorded with the generic reason `final`, so the history
+  does not yet distinguish TP2, stop, trend, and maximum-hold exits.
+- Cancellation resets flags, but rejected-order recovery and integrated
+  cancellation/rejection quantity reconciliation remain unproven.
+
 ### CAUSAL-001: Causality Proof Suite
 
-Status: Planned
+Status: In Progress
 
 Extend the existing prefix-invariance tests to cover features, signals, order
 submission, and fills. Test truncated datasets at multiple split points rather
@@ -134,6 +167,143 @@ Acceptance criteria:
 - fills never appear before their originating signal;
 - the suite covers warm-up boundaries for EMA21 and EMA89;
 - the suite runs without BigQuery credentials.
+
+Acceptance audit notes:
+
+- Multi-split feature and signal prefix invariance plus EMA warm-up coverage
+  are implemented.
+- Order-submission and fill invariance are represented by standalone tracker
+  examples, not truncated integrated strategy replays. Fill-level causality is
+  therefore still open alongside `EXEC-001`.
+
+### EMA-AUDIT-001: Independent EMA Formula Parity
+
+Status: In Progress
+
+Verify that the strategy's 15-minute EMA21 and EMA89 use the standard recursive
+EMA definition on regular-session closes:
+
+```text
+alpha = 2 / (period + 1)
+EMA_initial = SMA(first period closes)
+EMA_t = alpha * close_t + (1 - alpha) * EMA_(t-1)
+```
+
+Validation result:
+
+- queried all 3,525 QLD regular-session 15-minute bars used by
+  `QLD_20260621T162758Z`;
+- independently constructed the SMA seed and delegated subsequent recursive
+  calculation to pandas `ewm(adjust=False)`;
+- EMA21 maximum absolute error: `0`;
+- EMA89 maximum absolute error: `0`; and
+- after the full warm-up history, the latest value also matched pandas' common
+  first-close-seeded convention with difference `0` at displayed precision.
+
+Interpretation:
+
+- the formula is correct for the requested 15-minute strategy;
+- a 15-minute EMA21 covers 21 bars, or about 5.25 trading hours, and EMA89
+  covers about 22.25 trading hours, or 3.4 regular sessions;
+- the comparison phone screenshot shows QQQ with `Daily` selected, so its EMA21
+  and EMA89 cover 21 and 89 trading days and are expected to look substantially
+  smoother; and
+- exact visual parity with a broker app additionally requires the same symbol,
+  timeframe, session policy, corporate-action adjustment, history window, and
+  bar-close convention.
+
+### VIZ-001: Market-Hours-Only Final Plot
+
+Status: In Progress
+
+Implementation: Native Plotly rangebreaks in `lumibot.tools.indicators.plot_indicators()`.
+Candlestick appearance and density are explicitly deferred; this item changes
+the time axis and filtering only. The reporting path must not alter strategy
+inputs, signals, orders, fills, or PnL.
+
+Native correction required:
+
+- implement this in the existing `lumibot.tools.indicators.plot_indicators()`
+  renderer rather than a new Plotly module;
+- add an explicit optional session-plot configuration and preserve current
+  behavior for callers that do not provide one;
+- thread the option through the existing Strategy backtest/reporting path;
+- remove `_filter_to_market_hours()` from the strategy data pipeline; filtering
+  rows before feature calculation changes EMA values, signals, fills, and PnL;
+- do not treat row filtering as x-axis compression: Plotly date axes retain
+  overnight/weekend width unless native `rangebreaks` are configured; and
+- account for source timestamps being bar starts. Dropping 09:30 before the
+  +15-minute completion shift incorrectly removes the valid 09:30–09:45 bar.
+
+Audit of `QLD_20260621T171317Z` found a defect in the first native-rangebreak
+implementation. Trace timestamps have already been converted to UTC-naive, but
+the recurring hourly rangebreaks use New York wall-clock strings such as
+`16:00:00` to `09:30:00`. Plotly interprets both in one coordinate system, so
+the breaks hide valid market data and connect the EMA across those hidden
+points, producing the sharp apparent jumps. The artifact also contains 115
+mostly duplicate hourly breaks. Replace them with explicit NYSE
+close-to-next-open bounds converted to UTC-naive, matching the traces; this also
+handles DST, holidays, and early closes without recurring half-day rules.
+
+The follow-up `QLD_20260621T172120Z` converted the recurring pairs to UTC and
+deduplicated them, but still used `pattern="hour"`. Because the run spans EST
+and EDT, Plotly applied both UTC hour pairs globally and hid about one valid
+hour from every session. The correction uses one absolute UTC-naive
+close-to-next-open interval per pair of consecutive NYSE sessions, with no
+recurring hour, weekend, or holiday patterns.
+
+Implementation plan:
+
+1. Convert every plotted timestamp to `America/New_York` wall time before
+   constructing traces. Do not use fixed UTC market hours because daylight
+   saving time changes the UTC offset.
+2. Build the allowed plotting intervals from the NYSE schedule already used by
+   `DATA-001`, including holidays and early closes.
+3. Retain only completed regular-session bars: normally 09:45 through 16:00
+   Eastern for 15-minute bar-close timestamps, and through the scheduled close
+   on half-days.
+4. Apply the identical timestamp filter to EMA21, EMA89, candlestick data, and
+   every entry/exit marker so traces cannot drift onto different axes.
+5. Add Plotly range breaks inside the native renderer's existing
+   `fig.update_xaxes()` call for weekends, exchange holidays, and the nightly
+   interval between one session close and the next session open. Preserve all
+   historical market sessions; range breaks remove blank time rather than data.
+6. Keep the range slider and full-history option, but ensure neither reintroduces
+   overnight or closed-session whitespace.
+7. Record the timezone, session policy, and range-break configuration in the
+   run manifest.
+
+Acceptance criteria:
+
+- no plotted timestamp is outside its NYSE regular-session interval;
+- normal sessions contain only completed-bar timestamps from 09:45 through
+  16:00 Eastern;
+- early-close sessions end at their exchange-scheduled close;
+- weekends, holidays, and overnight periods occupy no visible x-axis width;
+- winter and summer samples render at the same Eastern wall-clock hours despite
+  DST changes;
+- every price, EMA, and marker trace uses the same filtered timestamp domain;
+- selecting the full-history range still shows market hours only; and
+- structural tests inspect the generated Plotly layout and trace timestamps,
+  including normal-day, half-day, holiday, weekend, and DST cases.
+
+Deferred scope:
+
+- improving candlestick styling, width, or default zoom;
+- resolving the strategy-callback omission of the final completed bar solely
+  for visual smoothness; and
+- changing EMA calculations or trading behavior.
+
+Diagnosis from `QLD_20260621T162758Z`:
+
+- the HTML contains a `candlestick` trace on the same `x`/`y` axes as both EMA
+  traces;
+- 2,850 candles across roughly five and a half months are displayed at once,
+  making the candle bodies effectively subpixel;
+- exactly 25 bars are plotted for each of 114 normal sessions, omitting the
+  16:00 completed bar even though it contributes to EMA state; and
+- all 113 apparent EMA recurrence discontinuities occur at session openings,
+  matching that hidden prior-session bar rather than corrupted EMA math.
 
 ### OPT-001: Walk-Forward Optimization Harness
 
@@ -296,6 +466,13 @@ as a stable LumiBot API. Record the review decision in the Decision Log.
 | 2026-06-20 | D-003 | PR CI is deterministic and secret-free | Forks and reviewers must be able to validate correctness safely | Accepted |
 | 2026-06-20 | D-004 | BigQuery validation is a separate protected acceptance workflow | External credentials and cost should not gate ordinary unit tests | Accepted |
 | 2026-06-20 | D-005 | No automatic production strategy deployment in kickoff | Live-broker replay is required before an accuracy or production claim | Accepted |
+| 2026-06-20 | D-006 | Runner retains original stop loss (no breakeven move) | Simpler behavior reduces surprise; breakeven can be added as OPT-002 experiment | Accepted |
+| 2026-06-20 | D-007 | Stop loss always takes priority over take-profit in ambiguous OHLC bars | `determine_exit_action` checks low <= stop_price before high >= tp_price | Accepted |
+| 2026-06-20 | D-008 | Data quality default policy is `fail` | Unexplained gaps must halt loudly; `--data-policy warn` available for exploration | Accepted |
+| 2026-06-20 | D-009 | SignalFillTracker records signal bar, submission bar, and fill bar separately | Enables post-hoc validation without changing LumiBot order lifecycle | Accepted |
+| 2026-06-21 | D-010 | VIZ-001 is limited to NYSE market-hour filtering and time-axis compression | User deferred candlestick work; a narrow reporting-only change is easier to verify and cannot affect trading semantics | Accepted |
+| 2026-06-21 | D-011 | Strategy EMA21 and EMA89 remain 15-minute regular-session indicators | This matches the explicit strategy requirement; a Daily broker-app chart is not a like-for-like reference | Accepted |
+| 2026-06-21 | D-012 | Implement market-hours compression in LumiBot's native indicator renderer | `plot_indicators()` already owns the axes; an opt-in native option avoids a duplicate plotting stack and protects non-equity markets | Accepted |
 
 ## Evidence Log
 
@@ -304,6 +481,25 @@ as a stable LumiBot API. Record the review decision in the Decision Log.
 | 2026-06-20 | Baseline | `tests/test_bigquery_ema_pullback_harness.py` | 9 tests passed before kickoff hardening |
 | 2026-06-20 | Baseline | `artifacts/bigquery_ema_pullback/QQQ_20260621T021405Z` | QQQ smoke run produced trades, tearsheet, and signal chart |
 | 2026-06-20 | DOC-001 | `docs/BIGQUERY_EMA_PULLBACK_KICKOFF_PLAN.md` | Traceable implementation plan created |
+| 2026-06-20 | DATA-001 through CAUSAL-001 | `tests/test_bigquery_ema_pullback_harness.py` | 45 focused tests passed; Ruff passed |
+| 2026-06-20 | Acceptance audit | Strategy, runner, tracker, reconciler, and validator integration review | Foundations implemented; DATA-001, EXEC-001, EXEC-002, and CAUSAL-001 remain in progress |
+| 2026-06-20 | DATA-001 | `lumibot/tools/data_quality.py` | NYSE-calendar validation, fail/warn policy, `data_quality.json` artifact |
+| 2026-06-20 | DATA-001 | `tests/test_bigquery_ema_pullback_harness.py::TestDataQualityValidation` | 12 tests: holiday, half-day, missing bar, missing session, null, nonpositive, invalid OHLC, duplicate, DST, fail/warn policies |
+| 2026-06-20 | EXEC-001 | `lumibot/tools/signal_fill_tracker.py` | SignalFillTracker records signal→submission→fill with violation detection |
+| 2026-06-20 | EXEC-001 | `tests/test_bigquery_ema_pullback_harness.py::TestSignalFillTracker` | 6 tests: entry/exit tracking, same-bar violation, multi-event ordering |
+| 2026-06-20 | EXEC-002 | `lumibot/tools/position_reconciler.py` | PositionHistory tracks entry/partial/final exits with quantity reconciliation |
+| 2026-06-20 | EXEC-002 | `tests/test_bigquery_ema_pullback_harness.py::TestPositionReconciler` | 4 tests: reconcile, mismatch detection, orphaned detection, dict serialization |
+| 2026-06-20 | CAUSAL-001 | `tests/test_bigquery_ema_pullback_harness.py::TestCausalityProofs` | 7 tests: multi-split prefix invariance, EMA warmup, signal causality, bar_number monotonicity |
+| 2026-06-20 | Integration | `scripts/bigquery_ema_pullback/run_backtest.py` | DATA-001/EXEC-001/EXEC-002 artifacts written to output directory |
+| 2026-06-21 | VIZ-001 | `artifacts/bigquery_ema_pullback/QLD_20260621T162758Z` structural chart audit | Candlestick exists but is over-compressed; one chart bar per session is omitted, producing apparent EMA opening kinks |
+| 2026-06-21 | EMA-AUDIT-001 | Read-only BigQuery QLD query plus independent pandas `ewm` reference over 3,525 bars | EMA21 and EMA89 each matched with maximum absolute error `0` |
+| 2026-06-21 | VIZ-001 (native) | `lumibot/tools/indicators.py::_build_market_session_rangebreaks` | Plotly rangebreaks: weekends, holidays, overnight gaps |
+| 2026-06-21 | VIZ-001 (native) | `lumibot/tools/indicators.py::plot_indicators` | `market_session` param threads rangebreaks into `fig.update_xaxes()` |
+| 2026-06-21 | VIZ-001 (native) | `lumibot/strategies/_strategy.py` | `market_session` kwarg → strategy attr → `plot_indicators()` |
+| 2026-06-21 | VIZ-001 (native) | `scripts/bigquery_ema_pullback/run_backtest.py` | Passes `market_session={"exchange":"NYSE","timezone":...}`; removed pre-feature filter |
+| 2026-06-21 | VIZ-001 audit | `artifacts/bigquery_ema_pullback/QLD_20260621T171317Z/indicators.html` | UTC-naive traces conflict with 115 mostly duplicate New York wall-clock rangebreaks, hiding valid intraday points and creating apparent EMA jumps |
+| 2026-06-21 | VIZ-001 audit | `artifacts/bigquery_ema_pullback/QLD_20260621T172120Z/indicators.html` | Recurring EST and EDT UTC hour patterns both apply globally, hiding valid session data; replaced with absolute schedule intervals |
+| 2026-06-21 | VIZ-001 tests | `tests/test_indicators_market_session_rangebreaks.py` | Absolute-break coverage for DST transition, winter/summer session points, and NYSE early close |
 
 ## Definition Of Done
 

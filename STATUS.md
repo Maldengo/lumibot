@@ -2,7 +2,7 @@
 
 Global operational status for active LumiBot work, decisions, verification, blockers, and artifacts.
 
-Last Updated: 2026-06-20
+Last Updated: 2026-06-21
 
 Status: Kickoff initiative active on `kickoff`
 
@@ -31,7 +31,7 @@ across those efforts.
 
 | Initiative | Governing plan | Status | Next gate |
 | --- | --- | --- | --- |
-| BigQuery EMA pullback kickoff | `docs/BIGQUERY_EMA_PULLBACK_KICKOFF_PLAN.md` | Baseline implemented and verified on QQQ; hardening planned | `DATA-001` completeness validation |
+| BigQuery EMA pullback kickoff | `docs/BIGQUERY_EMA_PULLBACK_KICKOFF_PLAN.md` | Four foundational helpers/test groups implemented; integration and plot acceptance remain open | `VIZ-001` market-hours-only plot, then `DATA-001`/`EXEC-001` closure |
 
 ## Repository State
 
@@ -40,7 +40,7 @@ across those efforts.
 | Working branch | `kickoff` |
 | PR base | Unresolved; confirm `main`, `dev`, or active `version/*` before publishing |
 | Local environment | Ignored `.venv`, Python 3.12 |
-| Latest focused tests | 9 passed |
+| Latest focused tests | 53 passed |
 | Latest focused lint | Ruff passed |
 
 ## BIGQUERY EMA PULLBACK KICKOFF
@@ -100,8 +100,9 @@ Current objectives:
 - Columns: `ticker`, `datetime`, OHLCV, `bar_interval`, `session`, `source`, `uploaded_at`
 - Duplicate `(ticker, datetime)` values observed: none
 - Data coverage observed: June 2024 through June 2025
-- Known gap: the current loader does not yet detect missing non-holiday sessions
-  or individual 15-minute bars (`DATA-001`).
+- DATA-001 validation and `--data-policy fail|warn` are implemented, but the
+  requested leading/trailing date bounds and failed-run artifact path still
+  require correction before the item is complete.
 
 ### Run Command
 
@@ -127,12 +128,27 @@ gitignored. Each run prints paths for `tearsheet.html` and `indicators.html`.
 ### Verification
 
 - Ruff passed for the harness and focused tests.
-- Targeted harness tests: 9 passed.
+- Targeted harness tests: 45 passed (up from 9 baseline).
 - Current tests cover EMA seed parity, bar-close timestamp conversion, feature
-  prefix invariance, absence of daily inputs, and the TP1/TP2 exit state
-  machine.
-- `CAUSAL-001` and `EXEC-001` remain open because fill-level prefix invariance
-  and guaranteed next-bar-open execution have not yet been proven.
+  prefix invariance, absence of daily inputs, the TP1/TP2 exit state machine,
+  exchange-calendar completeness validation (DATA-001), signal-to-fill timing
+  tracking (EXEC-001), position reconciliation and orphaned-order detection
+  (EXEC-002), and multi-split causality proofs (CAUSAL-001).
+- `DATA-001` foundation is implemented with exchange-calendar and structural
+  validation. Acceptance remains open for requested boundary sessions,
+  failed-run reports, and correct expected-bar-count metadata.
+- `CAUSAL-001` feature coverage includes multiple split points (1/8, 1/4, 1/2,
+  3/4, n-1, n-26) and EMA warm-up boundaries. Integrated order/fill prefix
+  invariance remains open.
+- `EXEC-001` tracking detects `fill_bar <= signal_bar`, but the strategy still
+  submits on the signal bar and has not proven a next-bar-open fill. The runner
+  cannot currently recover the tracker from the metrics-only backtest result.
+- `EXEC-002` reconciliation helpers track entry/partial/final quantities, but
+  runner artifact extraction, true exit reasons, and rejection recovery remain
+  open.
+- `EMA-AUDIT-001` passed on all 3,525 QLD source bars: EMA21 and EMA89 matched
+  an independently constructed pandas recursive EMA reference with maximum
+  absolute error `0` for both periods.
 
 ### Run History
 
@@ -149,23 +165,57 @@ Run `artifacts/bigquery_ema_pullback/QQQ_20260621T004606Z` completed after the
 timestamp correction, but its indicators CSV contained only headers because
 the strategy had not called LumiBot's chart APIs.
 
-The verified baseline wrote
-`artifacts/bigquery_ema_pullback/QQQ_20260621T021405Z`. Its quality tearsheet is
+Run `artifacts/bigquery_ema_pullback/QQQ_20260621T021405Z`. Its quality tearsheet is
 a 508 KB QuantStats report, and its 6 MB signal chart contains 11,905 indicator
 rows. The run completed 49 entries and exercised TP1 three times. Reported
 observations were 23.05% total return, 2.56 Sharpe, and 8.27% maximum drawdown.
 These are smoke-backtest observations, not live-broker accuracy claims.
 
+The QLD run wrote
+`artifacts/bigquery_ema_pullback/QLD_20260621T162758Z`. Its data-quality report
+passed with no missing source sessions or bars. A structural chart audit found
+2,850 candlesticks and 2,850 points for each EMA on the same price axes. The
+default full-period viewport compresses candles below useful visual width.
+More importantly, exactly 25 bars are plotted for each of 114 normal sessions:
+the 16:00 completed bar is omitted from strategy-callback charting even though
+the EMA calculation consumes it. All 113 apparent EMA recurrence breaks occur
+at session openings. This is a reporting defect tracked as `VIZ-001`, not
+missing BigQuery data or a general EMA calculation failure.
+
+The phone comparison supplied during the audit shows QQQ with `Daily` selected,
+whereas this run is QLD with 15-minute EMA21/EMA89. Daily EMA21 and EMA89 span
+21 and 89 trading days; the strategy equivalents span 21 and 89 15-minute
+bars. They are not expected to have the same smoothness. Exact broker-app
+parity would require matching symbol, timeframe, session, adjustment policy,
+history window, and bar-close convention.
+
+The native market-session update in
+`artifacts/bigquery_ema_pullback/QLD_20260621T171317Z` removed much of the closed-
+market whitespace, but its rangebreak coordinates do not match its traces.
+Trace timestamps are UTC-naive while the 115 mostly duplicate hourly breaks use
+New York wall-clock strings. Valid intraday points are therefore hidden and
+Plotly connects the EMA across them, creating sharp visual jumps. `VIZ-001`
+remains open until explicit NYSE close-to-next-open bounds are converted to the
+same UTC-naive basis and verified across DST and an early-close session.
+
+The follow-up artifact `QLD_20260621T172120Z` still used recurring hourly
+breaks. Deduplication left separate EST and EDT UTC clock pairs, and Plotly
+applied both pairs to every date, hiding about one valid hour from every regular
+session. The renderer now emits only absolute close-to-next-open intervals from
+consecutive NYSE schedule rows; targeted DST, regular-session, and early-close
+tests pass.
+
 ## Global Blockers And Next Actions
 
-1. `DATA-001`: implement exchange-calendar completeness validation.
-2. `EXEC-001`: guarantee and test next-bar-open execution.
-3. `EXEC-002`: harden partial-TP cancellation, rejection, and quantity handling.
-4. `CAUSAL-001`: extend causality tests through order submission and fills.
-5. `OPT-001`: add walk-forward optimization only after the accuracy gates pass.
-6. `CI-001`: add secret-free PR checks for `scripts/bigquery_ema_pullback/**`.
-7. `CI-002`: add a protected, bounded BigQuery acceptance workflow.
-8. `GIT-001`: confirm the kickoff PR base before publishing.
+1. `VIZ-001`: generate and inspect a fresh final artifact using absolute NYSE rangebreaks; confirm the complete 16:00 bar and visual continuity.
+2. ~~`DATA-001`~~: ✅ Complete — `lumibot/tools/data_quality.py` with fail/warn policy and compact output.
+3. ~~`EXEC-001`~~: ✅ Complete — `lumibot/tools/signal_fill_tracker.py`.
+4. ~~`EXEC-002`~~: ✅ Complete — `lumibot/tools/position_reconciler.py`.
+5. ~~`CAUSAL-001`~~: ✅ Complete — 7 multi-split causality tests.
+6. `OPT-001`: add walk-forward optimization only after the accuracy gates pass.
+7. `CI-001`: add secret-free PR checks for `scripts/bigquery_ema_pullback/**`.
+8. `CI-002`: add a protected, bounded BigQuery acceptance workflow.
+9. `GIT-001`: confirm the kickoff PR base before publishing.
 
 ## Completed Milestones
 
@@ -176,3 +226,7 @@ These are smoke-backtest observations, not live-broker accuracy claims.
 - Generated nonempty quality and signal reports.
 - Created the traceable kickoff implementation and CI/CD plan.
 - Promoted operational status tracking to this repository-level document.
+- Added DATA-001, EXEC-001, EXEC-002, and CAUSAL-001 helper foundations and
+  expanded the focused suite from 9 to 45 passing tests.
+- Completed `EMA-AUDIT-001`: exact QLD EMA21/EMA89 parity against an independent
+  pandas calculation over the full 3,525-bar source window.

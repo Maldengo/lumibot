@@ -1005,6 +1005,15 @@ How does LumiBot handle market hours?
 
 By default, LumiBot follows US stock market hours (9:30 AM - 4:00 PM ET). Lifecycle methods like ``before_market_opens()`` and ``after_market_closes()`` run at the appropriate times. For crypto or forex, call ``self.set_market("24/7")`` in ``initialize()`` to enable 24/7 trading. The ``minutes_before_closing`` property tells you how many minutes remain before market close.
 
+How are closed-market gaps removed from indicator charts?
+---------------------------------------------------------
+
+When a backtest supplies a market-session chart configuration, LumiBot derives
+absolute close-to-next-open gaps from the exchange calendar. The gaps are
+date-specific so daylight-saving changes, holidays, and early closes do not
+hide valid trading-session points. This changes chart spacing only; it does not
+filter strategy data or alter indicator calculations.
+
 What is the ``first_iteration`` property?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

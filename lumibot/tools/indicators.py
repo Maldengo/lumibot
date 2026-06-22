@@ -674,6 +674,85 @@ def calculate_returns(symbol, start=datetime(1900, 1, 1), end=datetime.now()):
     performance(benchmark_df, risk_free_rate, symbol)
 
 
+# ── VIZ-001: Plotly rangebreaks for market-hours-only charts ──────────
+
+def _build_market_session_rangebreaks(
+    chart_markers_df,
+    chart_lines_df,
+    chart_ohlc_df,
+    market_session: dict,
+) -> list[dict]:
+    """Build Plotly rangebreaks that hide gaps between exchange sessions.
+
+    Trace timestamps are UTC-naive (see ``_coerce_datetime_column_to_utc_naive``),
+    so all break bounds are expressed in UTC-naive wall-time.  This prevents
+    Plotly from applying New-York–named breaks to UTC-clocked traces.
+
+    Parameters
+    ----------
+    market_session : dict
+        ``{"exchange": "NYSE", "timezone": "America/New_York"}``
+
+    Returns
+    -------
+    list[dict]
+        Absolute, UTC-naive Plotly rangebreaks matching the trace coordinates.
+    """
+    import pandas_market_calendars as mcal
+
+    exchange = market_session.get("exchange", "NYSE")
+    tz_str = market_session.get("timezone", "America/New_York")
+
+    # Gather the full timestamp range from all chart data.
+    all_timestamps: list[pd.Timestamp] = []
+    for df in (chart_markers_df, chart_lines_df, chart_ohlc_df):
+        if df is not None and not df.empty and "datetime" in df.columns:
+            ts = pd.to_datetime(df["datetime"])
+            all_timestamps.extend(ts.tolist())
+    if not all_timestamps:
+        return []
+
+    all_ts = pd.DatetimeIndex(all_timestamps)
+    # Data is already UTC-naive — treat it as UTC for calendar lookup.
+    utc_ts = all_ts.tz_localize("UTC") if all_ts.tz is None else all_ts.tz_convert("UTC")
+    first_day_utc = utc_ts.min().normalize()
+    last_day_utc = utc_ts.max().normalize()
+
+    cal = mcal.get_calendar(exchange)
+    # Get the schedule in the *market* timezone so we know actual trading hours.
+    schedule = cal.schedule(start_date=first_day_utc, end_date=last_day_utc, tz=tz_str)
+
+    if len(schedule) < 2:
+        return []
+
+    # These must be absolute intervals. Recurring hour patterns cannot coexist
+    # across EST/EDT: applying both UTC clock pairs globally hides one valid
+    # market hour on every session. Consecutive schedule rows naturally fold
+    # nights, weekends, holidays, DST changes, and early closes into one gap.
+    rangebreaks: list[dict] = []
+    sessions = schedule.sort_index()
+    for i in range(len(sessions) - 1):
+        close_utc = pd.Timestamp(sessions.iloc[i]["market_close"])
+        next_open_utc = pd.Timestamp(sessions.iloc[i + 1]["market_open"])
+        if close_utc.tz is None:
+            close_utc = close_utc.tz_localize(tz_str)
+        if next_open_utc.tz is None:
+            next_open_utc = next_open_utc.tz_localize(tz_str)
+        close_utc = close_utc.tz_convert("UTC").tz_localize(None)
+        next_open_utc = next_open_utc.tz_convert("UTC").tz_localize(None)
+        rangebreaks.append(
+            dict(
+                bounds=[close_utc.isoformat(), next_open_utc.isoformat()],
+                pattern="",
+            )
+        )
+
+    return rangebreaks
+
+
+# ── main plot function ────────────────────────────────────────────────
+
+
 def plot_indicators(
     plot_file_html="indicators.html",
     chart_markers_df=None,
@@ -681,6 +760,7 @@ def plot_indicators(
     chart_ohlc_df=None,
     strategy_name=None,
     show_indicators=True,
+    market_session=None,
 ):
     # When show_indicators is False, skip HTML rendering but still emit CSV/parquet
     # so that required-mode parquet uploads don't fail due to missing artifacts.
@@ -1000,8 +1080,9 @@ def plot_indicators(
                     col=1
                 )
 
-                # Add range selector and range slider to each subplot
-                fig.update_xaxes(
+                # Build x-axis kwargs with optional rangebreaks for
+                # market-hours-only display (VIZ-001).
+                xaxis_kwargs: dict = dict(
                     rangeselector=dict(
                         buttons=rangeselector_buttons,
                         font=dict(color="black"),
@@ -1010,11 +1091,19 @@ def plot_indicators(
                     ),
                     rangeslider=dict(
                         visible=True,
-                        thickness=0.02  # Make the range slider height shorter to make line graph appear taller
+                        thickness=0.02,
                     ),
-                    row=i,
-                    col=1
                 )
+                if market_session is not None:
+                    rangebreaks = _build_market_session_rangebreaks(
+                        chart_markers_df, chart_lines_df, chart_ohlc_df,
+                        market_session=market_session,
+                    )
+                    if rangebreaks:
+                        xaxis_kwargs["rangebreaks"] = rangebreaks
+
+                # Add range selector and range slider to each subplot
+                fig.update_xaxes(**xaxis_kwargs, row=i, col=1)
 
         disable_ui = _env_flag_enabled("LUMIBOT_DISABLE_UI", default=False) or bool(os.environ.get("PYTEST_CURRENT_TEST"))
         write_indicators_html = _env_flag_enabled("LUMIBOT_WRITE_INDICATORS_HTML", default=True)

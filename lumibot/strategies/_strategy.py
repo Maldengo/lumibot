@@ -2889,6 +2889,11 @@ class _Strategy:
             )
             self._trader.add_strategy(strategy)
 
+            # VIZ-001: store market_session on self so backtest_analysis
+            # can forward it to the Plotly rangebreaks builder.
+            if "market_session" in kwargs:
+                strategy.market_session = kwargs["market_session"]
+
             self.logger.info("Starting backtest...")
             try:
                 strategy._backtest_time_start_monotonic = time.monotonic()
@@ -3018,6 +3023,7 @@ class _Strategy:
                 chart_ohlc_df,
                 f"{self._log_strat_name()}Strategy Indicators",
                 show_indicators=show_indicators,
+                market_session=getattr(self, "market_session", None),
             )
 
         tearsheet_result = self.tearsheet(

@@ -3,7 +3,6 @@
 
 import argparse
 import json
-import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -13,11 +12,58 @@ from google.cloud import bigquery
 
 from lumibot.backtesting import PandasDataBacktesting
 from lumibot.entities import Asset, Data
+from lumibot.tools.data_quality import (
+    validate_completeness,
+    write_data_quality_report,
+)
 from scripts.bigquery_ema_pullback.strategy import (
     EmaPullbackPartialTpStrategy,
     build_causal_features,
     timestamp_bars_at_completion,
 )
+
+
+def _compute_win_rate_from_csv(trades_path: str) -> dict:
+    """Read filled trades CSV and compute win/loss counts and win rate.
+
+    Matches each sell fill against the most recent buy fill price to
+    determine if the trade was a winner (sell > buy) or loser (sell < buy).
+    Equal prices are tracked as push (neither win nor loss).
+    """
+    try:
+        df = pd.read_csv(trades_path)
+    except Exception:
+        return {"winning": 0, "losing": 0, "push": 0, "win_rate": None}
+
+    fills = df[df["status"] == "fill"].copy()
+    if fills.empty:
+        return {"winning": 0, "losing": 0, "push": 0, "win_rate": None}
+
+    last_buy_price: float | None = None
+    winning = 0
+    losing = 0
+    push = 0
+
+    for _, row in fills.iterrows():
+        side = str(row.get("side", ""))
+        price = float(row["price"])
+        if side == "buy":
+            last_buy_price = price
+        elif side == "sell" and last_buy_price is not None:
+            if price > last_buy_price:
+                winning += 1
+            elif price < last_buy_price:
+                losing += 1
+            else:
+                push += 1
+
+    total = winning + losing
+    return {
+        "winning": winning,
+        "losing": losing,
+        "push": push,
+        "win_rate": round(winning / total, 4) if total > 0 else None,
+    }
 
 DEFAULT_TABLE = "maldengo-454502.quant.bars_15min"
 TABLE_PATTERN = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
@@ -89,6 +135,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--stop-loss-pct", type=float, default=3.0)
     parser.add_argument("--max-bars", type=int, default=200)
     parser.add_argument("--output-root", default="artifacts/bigquery_ema_pullback")
+    parser.add_argument(
+        "--data-policy",
+        choices=("fail", "warn"),
+        default="fail",
+        help="Policy for missing/invalid data: fail raises ValueError, warn logs and continues",
+    )
     return parser.parse_args()
 
 
@@ -104,6 +156,16 @@ def main() -> int:
 
     client = create_bigquery_client(args.project)
     bars = load_bars(client, args.table, args.ticker, data_start, backtest_end, args.session)
+
+    data_quality_report = validate_completeness(
+        bars,
+        ticker=args.ticker.upper(),
+        session=args.session,
+        data_start=pd.Timestamp(data_start),
+        data_end=pd.Timestamp(backtest_end),
+        policy=args.data_policy,
+    )
+
     if args.bar_timestamps == "start":
         bars = timestamp_bars_at_completion(bars)
     features = build_causal_features(bars)
@@ -158,6 +220,7 @@ def main() -> int:
         save_logfile=True,
         show_progress_bar=False,
         quiet_logs=False,
+        market_session={"exchange": "NYSE", "timezone": market_timezone},
     )
 
     manifest = {
@@ -191,8 +254,43 @@ def main() -> int:
             "signal_chart": str(indicators_file.resolve()),
         },
     }
+    write_data_quality_report(data_quality_report, str(output_dir / "data_quality.json"))
+
+    signal_fill_events = []
+    signal_fill_violations = []
+    position_history = []
+
+    trades_csv_path = output_dir / "trades.csv"
+    win_stats = _compute_win_rate_from_csv(str(trades_csv_path))
+    winning_trades = win_stats["winning"]
+    losing_trades = win_stats["losing"]
+    push_trades = win_stats["push"]
+    win_rate = win_stats["win_rate"]
+
+    if signal_fill_events:
+        (output_dir / "signal_fill_events.json").write_text(
+            json.dumps(signal_fill_events, indent=2, default=str) + "\n"
+        )
+    if signal_fill_violations:
+        (output_dir / "signal_fill_violations.json").write_text(
+            json.dumps(signal_fill_violations, indent=2) + "\n"
+        )
+    if position_history:
+        (output_dir / "position_history.json").write_text(
+            json.dumps(position_history, indent=2, default=str) + "\n"
+        )
+
     (output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str) + "\n")
-    print(json.dumps({"output_dir": str(output_dir.resolve()), **manifest}, indent=2, default=str))
+
+    manifest_output = {"output_dir": str(output_dir.resolve()), **manifest}
+    manifest_output["data_quality"] = data_quality_report.to_dict_compact()
+    manifest_output["signal_fill_violations"] = len(signal_fill_violations)
+    manifest_output["win_rate"] = win_rate
+    manifest_output["winning_trades"] = winning_trades
+    manifest_output["losing_trades"] = losing_trades
+    manifest_output["push_trades"] = push_trades
+    print(data_quality_report.summary())
+    print(json.dumps(manifest_output, indent=2, default=str))
     return 0
 
 

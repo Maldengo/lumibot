@@ -7,6 +7,8 @@ import pandas as pd
 
 from lumibot.entities import Asset, Order
 from lumibot.strategies.strategy import Strategy
+from lumibot.tools.position_reconciler import PositionHistory
+from lumibot.tools.signal_fill_tracker import SignalFillTracker
 
 EMA_SHORT = 21
 EMA_LONG = 89
@@ -123,6 +125,8 @@ class EmaPullbackPartialTpStrategy(Strategy):
         self.vars.partial_exit_pending = False
         self.vars.exit_pending = False
         self.vars.partial_tp_hit = False
+        self.vars.signal_fill_tracker = SignalFillTracker()
+        self.vars.position_history = PositionHistory()
 
     def _current_row(self) -> pd.Series | None:
         current = pd.Timestamp(self.get_datetime())
@@ -165,6 +169,11 @@ class EmaPullbackPartialTpStrategy(Strategy):
             detail_text=reason,
             asset=self.asset,
         )
+        signal_time = str(self.get_datetime())
+        self.vars.signal_fill_tracker.record_exit_signal(
+            int(row["bar_number"]), signal_time, reason.lower().replace(" ", "_")
+        )
+        self.vars.signal_fill_tracker.record_submission(int(row["bar_number"]), "sell")
         self.sell_all(cancel_open_orders=True)
 
     def _manage_position(self, row: pd.Series, bar_number: int):
@@ -198,6 +207,9 @@ class EmaPullbackPartialTpStrategy(Strategy):
                 detail_text=f"Close {float(self.parameters['partial_take_profit_fraction']):.0%} at TP1",
                 asset=self.asset,
             )
+            signal_time = str(self.get_datetime())
+            self.vars.signal_fill_tracker.record_exit_signal(bar_number, signal_time, "partial_tp")
+            self.vars.signal_fill_tracker.record_submission(bar_number, "sell")
             order = self.close_position(self.asset, fraction=float(self.parameters["partial_take_profit_fraction"]))
             if order is None:
                 self.vars.partial_exit_pending = False
@@ -250,6 +262,9 @@ class EmaPullbackPartialTpStrategy(Strategy):
         )
         order = self.create_order(self.asset, quantity, Order.OrderSide.BUY, order_type=Order.OrderType.MARKET)
         self.vars.entry_pending = True
+        signal_time = str(self.get_datetime())
+        self.vars.signal_fill_tracker.record_entry_signal(bar_number, signal_time)
+        self.vars.signal_fill_tracker.record_submission(bar_number, "buy")
         self.submit_order(order)
 
     def on_filled_order(self, position, order, price, quantity, multiplier):
@@ -271,6 +286,13 @@ class EmaPullbackPartialTpStrategy(Strategy):
                 detail_text="Entry filled",
                 asset=self.asset,
             )
+            fill_bar = current_bar if current_bar is not None else -1
+            self.vars.signal_fill_tracker.record_fill(
+                fill_bar, str(self.get_datetime()), float(price), float(quantity), order.identifier
+            )
+            self.vars.position_history.start_position(
+                bar=fill_bar, price=float(price), quantity=float(quantity)
+            )
             return
 
         if order.is_sell_order():
@@ -285,6 +307,17 @@ class EmaPullbackPartialTpStrategy(Strategy):
                 detail_text="Exit filled",
                 asset=self.asset,
             )
+            fill_bar = current_bar if current_bar is not None else -1
+            self.vars.signal_fill_tracker.record_fill(
+                fill_bar, str(self.get_datetime()), float(price), float(quantity), order.identifier
+            )
+            active = self.vars.position_history.active
+            if active is not None:
+                if remaining_quantity == 0.0:
+                    active.record_final_exit(float(quantity), "final")
+                    self.vars.position_history.close_position("final")
+                else:
+                    active.record_partial_exit(float(quantity))
             if remaining_quantity == 0.0:
                 self.vars.entry_bar = None
                 self.vars.entry_price = None
